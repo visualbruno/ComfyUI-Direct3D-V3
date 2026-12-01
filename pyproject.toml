@@ -1,0 +1,30 @@
+[project]
+name = "comfyui-direct3d-v3"
+description = "ComfyUI nodes for Direct3D-V3: refine a coarse mesh into a detailed one from a reference image (INT8 weights supported)."
+version = "0.1.0"
+license = { file = "LICENSE" }
+dependencies = [
+    "transformers>=4.57",
+    "huggingface-hub>=0.34",
+    "safetensors>=0.4",
+    "numpy>=1.26",
+    "Pillow>=10",
+    "scikit-image>=0.22,<0.27",
+    "trimesh>=4.5",
+    "pyfqmr",
+    "timm>=1.0",
+    "kornia>=0.7",
+    "einops>=0.8",
+    "tqdm",
+]
+
+[project.urls]
+Repository = "https://github.com/visualbruno/ComfyUI-Direct3D-V3"
+#  Used by Comfy Registry https://registry.comfy.org
+Documentation = "https://github.com/visualbruno/ComfyUI-Direct3D-V3/wiki"
+"Bug Tracker" = "https://github.com/visualbruno/ComfyUI-Direct3D-V3/issues"
+
+[tool.comfy]
+PublisherId = "visualbruno"
+DisplayName = "ComfyUI-Direct3D-V3"
+Icon = ""
