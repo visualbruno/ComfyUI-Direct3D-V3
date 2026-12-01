@@ -111,7 +111,7 @@ These are mean surface distances to the FP16 `infer.py` mesh (15 steps, full cas
 
 At 1024, skipping the 512 stage saves little time and changes the shape the most.
 
-The example workflow is in `example_workflows/vecshape_direct3d_v3.json`: Load Image → VecShape → Direct3D-V3 → Save 3D Model.
+The example workflow is in `example_workflows/VecShape - SingleView.json`: Load Image → VecShape → Direct3D-V3 → Save 3D Model.
 
 ## Notes
 
