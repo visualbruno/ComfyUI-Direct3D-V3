@@ -293,6 +293,135 @@ class Direct3DV3ModelLoader(IO.ComfyNode):
         return IO.NodeOutput(pipeline)
 
 
+def _refine_inputs():
+    """Inputs shared by the single-view and multiview refine nodes."""
+    return [
+        Direct3DModel.Input("direct3d_model"),
+        IO.Image.Input("image", tooltip="Front reference image. Each batch item produces one mesh."),
+        IO.Mesh.Input("coarse_mesh", tooltip="Coarse mesh aligned with the image, e.g. VecShape's output. "
+                                             "A batch must have one mesh or one per image."),
+        IO.Combo.Input("resolution", options=[str(r) for r in RESOLUTIONS], default="1024",
+                       tooltip="Final voxel resolution. 1536 needs about 12 GB of VRAM and takes much longer."),
+        IO.Combo.Input("start_from", options=[str(r) for r in RESOLUTIONS], default=str(RESOLUTIONS[0]),
+                       tooltip="First stage. 512 runs the full cascade (512 → … → resolution), as the "
+                               "model was designed. A higher value skips the lower stages and voxelizes "
+                               "the coarse mesh directly at that stage: faster, but the coarse mesh must "
+                               "already be close to the final shape."),
+        IO.Int.Input("seed", default=2026, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True,
+                     tooltip="Batch item i uses seed + i."),
+        IO.Int.Input("steps", default=15, min=1, max=100, tooltip="Sampling steps for every stage."),
+        IO.Float.Input("guidance_scale", default=4.0, min=0.0, max=20.0, step=0.1, round=0.01,
+                       tooltip="Classifier-free guidance for every stage. 1 or less runs one pass "
+                               "per step instead of two (about twice as fast)."),
+        IO.Int.Input("target_faces", default=DEFAULT_TARGET_FACES, min=0, max=50_000_000, step=10_000,
+                     tooltip="Simplify the final mesh to this many triangles (minimum 10000). "
+                             "0 keeps every triangle."),
+        IO.Int.Input("max_tokens", default=DEFAULT_MAX_TOKENS, min=1000, max=1_000_000, step=1000,
+                     advanced=True,
+                     tooltip="Maximum sparse voxel patches per stage. Lower it if you run out of VRAM; "
+                             "the mesh may lose fine surface detail."),
+        IO.Float.Input("mc_threshold", default=-1.0, min=-1.0, max=1.0, step=0.01, round=0.001,
+                       advanced=True,
+                       tooltip="Surface extraction threshold for every stage. -1 uses each stage's own "
+                               "value (0.1 at 512, 0 above)."),
+        IO.Mask.Input("mask", optional=True,
+                      tooltip="Foreground mask (white = object). Without one (and without an alpha "
+                              "channel), the foreground is segmented with BiRefNet. Load Image's MASK is "
+                              "inverted alpha; pass it through Invert Mask."),
+    ]
+
+
+def _item(batch, index):
+    """Item index of an IMAGE / MASK batch, cycling when the batch is shorter (a single item is reused)."""
+    if batch is None:
+        return None
+    if batch.dim() == 2:  # one MASK without a batch dimension
+        return batch
+    return batch[index % batch.shape[0]]
+
+
+def _foreground(pipe, image, mask):
+    source = _to_pil(image, mask)
+    return source if source.mode == "RGBA" else pipe.remove_background(source)
+
+
+def _preview(foreground):
+    # prepare_image returns BGR (the channel order the model was trained with); show it as RGB.
+    return prepare_image(foreground)[0].permute(1, 2, 0)[..., [2, 1, 0]].float()
+
+
+def _refine(pipe, image, coarse_mesh, resolution, start_from, seed, steps, guidance_scale, target_faces,
+            max_tokens, mc_threshold, mask, views=None, view_sharpness=2.0):
+    """Shared execution. views: {name: (IMAGE batch, MASK batch or None)} for the multiview node."""
+    if 0 < target_faces < 10000:
+        raise ValueError("target_faces must be 0 (keep all) or at least 10000")
+    resolution, start = int(resolution), int(start_from)
+    if start > resolution:
+        raise ValueError(f"start_from ({start}) cannot be higher than resolution ({resolution}).")
+    # A model folder may hold only some stages: start at the first available one.
+    start = min((stage for stage in pipe._stages if stage >= start), default=start)
+    if resolution not in pipe._stages or start > resolution:
+        raise ValueError(f"This model folder only has the stages {pipe._stages}; choose one of them.")
+    views = views or {}
+    coarse = _mesh_items(coarse_mesh)
+    count = max(len(image), len(coarse))
+    for name, size in (("image", len(image)), ("coarse_mesh", len(coarse)),
+                       *((f"{view}_image", len(batch)) for view, (batch, _) in views.items())):
+        if size not in (1, count):
+            raise ValueError(f"{name} has {size} items; use 1 or {count} to match the other inputs.")
+
+    device = mm.get_torch_device()
+    pipe.to(device)
+    stages = [stage for stage in pipe._stages if start <= stage <= resolution]
+    pbar = comfy.utils.ProgressBar(count * steps * len(stages))
+
+    def on_step(_stage, completed, _total):
+        mm.throw_exception_if_processing_interrupted()
+        if completed:
+            pbar.update(1)
+
+    vertices, faces, previews = [], [], []
+    for index in range(count):
+        # Make room: other ComfyUI models leave the GPU if Direct3D-V3 needs the space.
+        mm.free_memory(VRAM_REQUIRED[resolution], device)
+        mm.soft_empty_cache()
+        try:
+            foreground = _foreground(pipe, image[index % len(image)], _item(mask, index))
+            extra = {
+                view: _foreground(pipe, batch[index % len(batch)], _item(view_mask, index))
+                for view, (batch, view_mask) in views.items()
+            }
+            previews.extend(_preview(source) for source in (foreground, *extra.values()))
+            result = pipe(
+                foreground, coarse[index % len(coarse)],
+                resolution=resolution,
+                start_resolution=start,
+                num_inference_steps=steps,
+                guidance_scale=guidance_scale,
+                seed=(seed + index) % 2**64,
+                max_tokens=max_tokens,
+                mc_threshold=None if mc_threshold < 0 else mc_threshold,
+                target_faces=target_faces or None,
+                background_removed=True,
+                on_sampling_step=on_step,
+                views=extra,
+                view_sharpness=view_sharpness,
+            )
+        finally:
+            free_memory()
+        log.info("Direct3D-V3 mesh %d/%d: %d vertices, %d faces", index + 1, count,
+                 len(result.vertices), len(result.faces))
+        vertices.append(torch.from_numpy(np.asarray(result.vertices, dtype=np.float32)))
+        faces.append(torch.from_numpy(np.asarray(result.faces, dtype=np.int64)))
+        del result
+
+    if count == 1:
+        out_mesh = Types.MESH(vertices[0][None], faces[0][None])
+    else:
+        out_mesh = pack_variable_mesh_batch(vertices, faces)
+    return IO.NodeOutput(out_mesh, torch.stack(previews))
+
+
 class Direct3DV3RefineMesh(IO.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -304,40 +433,7 @@ class Direct3DV3RefineMesh(IO.ComfyNode):
                 "Generates a detailed mesh from a reference image and a coarse mesh aligned with it "
                 "(for example from VecShape). Runs the 512 stage, then each higher stage up to the chosen resolution."
             ),
-            inputs=[
-                Direct3DModel.Input("direct3d_model"),
-                IO.Image.Input("image", tooltip="Reference image. Each batch item produces one mesh."),
-                IO.Mesh.Input("coarse_mesh", tooltip="Coarse mesh aligned with the image, e.g. VecShape's output. "
-                                                     "A batch must have one mesh or one per image."),
-                IO.Combo.Input("resolution", options=[str(r) for r in RESOLUTIONS], default="1024",
-                               tooltip="Final voxel resolution. 1536 needs about 12 GB of VRAM and takes much longer."),
-                IO.Combo.Input("start_from", options=[str(r) for r in RESOLUTIONS], default=str(RESOLUTIONS[0]),
-                               tooltip="First stage. 512 runs the full cascade (512 → … → resolution), as the "
-                                       "model was designed. A higher value skips the lower stages and voxelizes "
-                                       "the coarse mesh directly at that stage: faster, but the coarse mesh must "
-                                       "already be close to the final shape."),
-                IO.Int.Input("seed", default=2026, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True,
-                             tooltip="Batch item i uses seed + i."),
-                IO.Int.Input("steps", default=15, min=1, max=100, tooltip="Sampling steps for every stage."),
-                IO.Float.Input("guidance_scale", default=4.0, min=0.0, max=20.0, step=0.1, round=0.01,
-                               tooltip="Classifier-free guidance for every stage. 1 or less runs one pass "
-                                       "per step instead of two (about twice as fast)."),
-                IO.Int.Input("target_faces", default=DEFAULT_TARGET_FACES, min=0, max=50_000_000, step=10_000,
-                             tooltip="Simplify the final mesh to this many triangles (minimum 10000). "
-                                     "0 keeps every triangle."),
-                IO.Int.Input("max_tokens", default=DEFAULT_MAX_TOKENS, min=1000, max=1_000_000, step=1000,
-                             advanced=True,
-                             tooltip="Maximum sparse voxel patches per stage. Lower it if you run out of VRAM; "
-                                     "the mesh may lose fine surface detail."),
-                IO.Float.Input("mc_threshold", default=-1.0, min=-1.0, max=1.0, step=0.01, round=0.001,
-                               advanced=True,
-                               tooltip="Surface extraction threshold for every stage. -1 uses each stage's own "
-                                       "value (0.1 at 512, 0 above)."),
-                IO.Mask.Input("mask", optional=True,
-                              tooltip="Foreground mask (white = object). Without one (and without an alpha "
-                                      "channel), the foreground is segmented with BiRefNet. Load Image's MASK is "
-                                      "inverted alpha; pass it through Invert Mask."),
-            ],
+            inputs=_refine_inputs(),
             outputs=[
                 IO.Mesh.Output(display_name="mesh"),
                 IO.Image.Output(display_name="conditioning_image",
@@ -348,72 +444,62 @@ class Direct3DV3RefineMesh(IO.ComfyNode):
     @classmethod
     def execute(cls, direct3d_model, image, coarse_mesh, resolution, start_from, seed, steps, guidance_scale,
                 target_faces, max_tokens, mc_threshold, mask=None) -> IO.NodeOutput:
-        if 0 < target_faces < 10000:
-            raise ValueError("target_faces must be 0 (keep all) or at least 10000")
-        pipe = direct3d_model
-        resolution, start = int(resolution), int(start_from)
-        if start > resolution:
-            raise ValueError(f"start_from ({start}) cannot be higher than resolution ({resolution}).")
-        # A model folder may hold only some stages: start at the first available one.
-        start = min((stage for stage in pipe._stages if stage >= start), default=start)
-        if resolution not in pipe._stages or start > resolution:
-            raise ValueError(f"This model folder only has the stages {pipe._stages}; choose one of them.")
-        coarse = _mesh_items(coarse_mesh)
-        count = max(len(image), len(coarse))
-        for name, size in (("image", len(image)), ("coarse_mesh", len(coarse))):
-            if size not in (1, count):
-                raise ValueError(f"{name} has {size} items; use 1 or {count} to match the other input.")
-
-        device = mm.get_torch_device()
-        pipe.to(device)
-        stages = [stage for stage in pipe._stages if start <= stage <= resolution]
-        pbar = comfy.utils.ProgressBar(count * steps * len(stages))
-
-        def on_step(_stage, completed, _total):
-            mm.throw_exception_if_processing_interrupted()
-            if completed:
-                pbar.update(1)
-
-        vertices, faces, previews = [], [], []
-        for index in range(count):
-            item_mask = None
-            if mask is not None:
-                item_mask = mask[index % mask.shape[0]] if mask.dim() == 3 else mask
-            source = _to_pil(image[index % len(image)], item_mask)
-
-            # Make room: other ComfyUI models leave the GPU if Direct3D-V3 needs the space.
-            mm.free_memory(VRAM_REQUIRED[resolution], device)
-            mm.soft_empty_cache()
-            try:
-                foreground = source if source.mode == "RGBA" else pipe.remove_background(source)
-                # prepare_image returns BGR (the channel order the model was trained with); show it as RGB.
-                previews.append(prepare_image(foreground)[0].permute(1, 2, 0)[..., [2, 1, 0]].float())
-                result = pipe(
-                    foreground, coarse[index % len(coarse)],
-                    resolution=resolution,
-                    start_resolution=start,
-                    num_inference_steps=steps,
-                    guidance_scale=guidance_scale,
-                    seed=(seed + index) % 2**64,
-                    max_tokens=max_tokens,
-                    mc_threshold=None if mc_threshold < 0 else mc_threshold,
-                    target_faces=target_faces or None,
-                    background_removed=True,
-                    on_sampling_step=on_step,
-                )
-            finally:
-                free_memory()
-            log.info("Direct3D-V3 mesh %d/%d: %d vertices, %d faces", index + 1, count,
-                     len(result.vertices), len(result.faces))
-            vertices.append(torch.from_numpy(np.asarray(result.vertices, dtype=np.float32)))
-            faces.append(torch.from_numpy(np.asarray(result.faces, dtype=np.int64)))
-            del result
-
-        if count == 1:
-            out_mesh = Types.MESH(vertices[0][None], faces[0][None])
-        else:
-            out_mesh = pack_variable_mesh_batch(vertices, faces)
-        return IO.NodeOutput(out_mesh, torch.stack(previews))
+        return _refine(direct3d_model, image, coarse_mesh, resolution, start_from, seed, steps, guidance_scale,
+                       target_faces, max_tokens, mc_threshold, mask)
 
 
-NODES = [Direct3DV3LoadMesh, Direct3DV3ModelLoader, Direct3DV3RefineMesh]
+EXTRA_VIEWS = {
+    "back": "Photo of the back (camera behind the object; the model's left side appears on the image's left).",
+    "left": "The model's left side (camera on its left; the front of the model is on the image's left).",
+    "right": "The model's right side (camera on its right; the front of the model is on the image's right).",
+    "top": "Seen from above, with the front of the model at the image's bottom edge.",
+    "bottom": "Seen from below, with the front of the model at the image's top edge.",
+}
+
+
+class Direct3DV3RefineMeshMultiview(IO.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        view_inputs = []
+        for view, tooltip in EXTRA_VIEWS.items():
+            view_inputs.append(IO.Image.Input(f"{view}_image", optional=True, tooltip=tooltip))
+            view_inputs.append(IO.Mask.Input(f"{view}_mask", optional=True,
+                                             tooltip=f"Foreground mask for {view}_image (white = object)."))
+        return IO.Schema(
+            node_id="Direct3DV3RefineMeshMultiview",
+            display_name="Direct3D-V3 Refine Mesh (Multiview)",
+            category="Direct3D-V3",
+            description=(
+                "Refine Mesh with extra reference images of the other sides (back, left, right, top, bottom). "
+                "Each surface patch takes its detail from the views that face it, so the back follows the back "
+                "image instead of being guessed. Each connected view adds about one more sampling pass."
+            ),
+            inputs=[
+                *_refine_inputs(),
+                IO.Float.Input("view_sharpness", default=2.0, min=0.5, max=16.0, step=0.5, advanced=True,
+                               tooltip="How sharply each patch follows the view that faces it most. Higher values "
+                                       "blend less between views at the transitions."),
+                *view_inputs,
+            ],
+            outputs=[
+                IO.Mesh.Output(display_name="mesh"),
+                IO.Image.Output(display_name="conditioning_images",
+                                tooltip="The images the model was conditioned on: front, then each connected view."),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, direct3d_model, image, coarse_mesh, resolution, start_from, seed, steps, guidance_scale,
+                target_faces, max_tokens, mc_threshold, view_sharpness, mask=None, **view_inputs) -> IO.NodeOutput:
+        views = {
+            view: (view_inputs[f"{view}_image"], view_inputs.get(f"{view}_mask"))
+            for view in EXTRA_VIEWS
+            if view_inputs.get(f"{view}_image") is not None
+        }
+        if not views:
+            log.info("Multiview refine without extra views: same as Direct3D-V3 Refine Mesh")
+        return _refine(direct3d_model, image, coarse_mesh, resolution, start_from, seed, steps, guidance_scale,
+                       target_faces, max_tokens, mc_threshold, mask, views, view_sharpness)
+
+
+NODES = [Direct3DV3LoadMesh, Direct3DV3ModelLoader, Direct3DV3RefineMesh, Direct3DV3RefineMeshMultiview]

@@ -284,21 +284,27 @@ class Direct3DV3Pipeline:
         with torch.cuda.device(self.device):
             return remover(image, self.device)
 
-    def _encode_image(self, pixels, stages):
-        """Run the image encoder once for all stages, then take it off the GPU."""
+    def _encode_images(self, images, stages, keep_on_gpu=True):
+        """Encode each image for every stage in one encoder session, then take the encoder off the GPU.
+
+        Returns {stage: [context per image]}. keep_on_gpu=False parks the contexts in CPU RAM (multiview
+        runs hold several of them); they are moved back to the GPU when their stage runs.
+        """
         encoder = self._image_encoder().to(self.device)
-        contexts = {}
+        by_size = {}
         try:
             with torch.autocast("cuda", dtype=self.dtype):
                 for stage in stages:
                     size = self._configs[stage]["image_size"]
-                    if size not in contexts:
-                        contexts[size] = encoder(pixels, size)
+                    if size not in by_size:
+                        by_size[size] = [encoder(pixels, size) for pixels in images]
+                        if not keep_on_gpu:
+                            by_size[size] = [context.cpu() for context in by_size[size]]
         finally:
             if self.offload != "disk":
                 encoder.cpu()
             del encoder
-        return {stage: contexts[self._configs[stage]["image_size"]] for stage in stages}
+        return {stage: by_size[self._configs[stage]["image_size"]] for stage in stages}
 
     @torch.inference_mode()
     def __call__(
@@ -317,14 +323,29 @@ class Direct3DV3Pipeline:
         target_faces: int | None = DEFAULT_TARGET_FACES,
         background_removed: bool = False,
         on_sampling_step=None,
+        views: dict | None = None,
+        view_sharpness: float = 2.0,
     ) -> trimesh.Trimesh:
         """Generate a mesh. on_sampling_step(stage, completed, total) reports diffusion progress.
 
         Stages run from start_resolution (default: the lowest loaded stage) up to resolution; each one
         refines the previous stage's mesh. Starting higher voxelizes the coarse mesh directly at that stage.
+
+        views adds reference images from other sides, keyed by "back", "left", "right", "top" or
+        "bottom" (see direct3d.multiview for the camera conventions); image is the front view. Each
+        surface patch then follows the views that face it, with view_sharpness controlling how sharply
+        (higher = less blending between views). Every extra view adds about one sampling pass.
         """
+        from .multiview import VIEWS
+
         if coarse_mesh is None:
             raise ValueError("Provide a coarse mesh aligned with the reference image.")
+        views = {name: view for name, view in (views or {}).items() if view is not None}
+        unknown = [name for name in views if name not in VIEWS or name == "front"]
+        if unknown:
+            raise ValueError(f"Unknown extra views {unknown}; use {VIEWS[1:]} (image is the front view).")
+        if not math.isfinite(view_sharpness) or view_sharpness <= 0:
+            raise ValueError("view_sharpness must be a positive number.")
         if resolution not in self._stages:
             raise ValueError(f"Available output resolutions for this pipeline: {self._stages}.")
         if start_resolution is None:
@@ -347,10 +368,14 @@ class Direct3DV3Pipeline:
         if self.device.type == "cpu":
             self.to("cuda")
         stages = [stage for stage in self._stages if start_resolution <= stage <= resolution]
+        names = ["front", *views]
         with torch.cuda.device(self.device):
-            foreground = image if background_removed else self.remove_background(image)
-            contexts = self._encode_image(prepare_image(foreground), stages)
-            del foreground
+            pixels = [
+                prepare_image(source if background_removed else self.remove_background(source))
+                for source in (image, *views.values())
+            ]
+            contexts = self._encode_images(pixels, stages, keep_on_gpu=len(pixels) == 1)
+            del pixels
             if self.offload != "none":
                 free_memory()
             vertices = torch.tensor(mesh.vertices, dtype=torch.float32, device=self.device)
@@ -367,12 +392,19 @@ class Direct3DV3Pipeline:
                     sampling["clamp_range"] = clamp_range
                 if on_sampling_step is not None:
                     on_sampling_step(stage, 0, sampling["steps"])
-                coords = self._stage_patches(vertices, faces, stage, max_tokens)
-                del vertices, faces  # the previous mesh is no longer needed once voxelized
+                coords, scale = self._stage_patches(vertices, faces, stage, max_tokens)
+                stage_contexts = contexts.pop(stage)
+                if len(names) == 1:
+                    conditioning = stage_contexts[0]
+                else:
+                    conditioning = self._view_conditioning(
+                        names, stage_contexts, vertices, faces, coords, stage, scale, view_sharpness
+                    )
+                del vertices, faces, stage_contexts  # the previous mesh is no longer needed once voxelized
                 vertices, faces = self._generate_stage(
-                    coords, contexts.pop(stage), stage, sampling, generator, mc_threshold, on_sampling_step
+                    coords, conditioning, stage, sampling, generator, mc_threshold, on_sampling_step
                 )
-                del coords
+                del coords, conditioning
                 free_memory()
             result = export_mesh(vertices, faces, target_faces)
             del vertices, faces
@@ -383,9 +415,26 @@ class Direct3DV3Pipeline:
         from .utils.voxelization import mesh_patches
 
         patch_size = self._configs[stage]["denoiser"]["patch_size"]
-        return mesh_patches(vertices, faces, stage, patch_size, max_tokens)
+        return mesh_patches(vertices, faces, stage, patch_size, max_tokens, return_scale=True)
 
-    def _generate_stage(self, coords, context, stage, sampling, generator, threshold, on_sampling_step):
+    def _view_conditioning(self, names, contexts, vertices, faces, coords, stage, scale, sharpness):
+        """Frames, GPU contexts and per-patch blend weights of every view for one stage."""
+        from .multiview import ViewFrame, patch_normals, view_weights
+
+        patch_size = self._configs[stage]["denoiser"]["patch_size"]
+        grid = stage // patch_size
+        index = coords.int()
+        frames = [ViewFrame(name, index, patch_size, grid) for name in names]
+        normals = patch_normals(vertices, faces, coords, stage, patch_size, scale)
+        weights = view_weights(normals, coords, frames, grid, sharpness=sharpness)
+        share = ", ".join(f"{name} {100 * weight:.0f}%" for name, weight in zip(names, weights.mean(0).tolist()))
+        print(f"Multiview {stage}³: patch weight per view: {share}", flush=True)
+        views = [(frame, context.to(self.device)) for frame, context in zip(frames, contexts)]
+        return views, weights
+
+    def _generate_stage(self, coords, conditioning, stage, sampling, generator, threshold, on_sampling_step):
+        """conditioning: one image context, or (views, weights) from _view_conditioning."""
+        from .multiview import sample_x0_multiview
         from .utils.sparse_mc import sparse_mc_infer
 
         config = self._configs[stage]
@@ -393,14 +442,16 @@ class Direct3DV3Pipeline:
         denoiser = self._denoiser(stage)
         try:
             with torch.autocast("cuda", dtype=self.dtype):
-                sdf = sample_x0(
-                    denoiser, coords.int(), context, generator, patch_size=patch_size, resolution=stage,
-                    on_sampling_step=on_sampling_step, **sampling
-                )
+                options = dict(patch_size=patch_size, resolution=stage, on_sampling_step=on_sampling_step, **sampling)
+                if isinstance(conditioning, torch.Tensor):
+                    sdf = sample_x0(denoiser, coords.int(), conditioning, generator, **options)
+                else:
+                    views, weights = conditioning
+                    sdf = sample_x0_multiview(denoiser, coords.int(), views, weights, generator, **options)
         finally:
             self._park(denoiser)
             del denoiser
-        del context
+        del conditioning
         # Release the denoiser and its activations before marching cubes and hole filling.
         free_memory()
         if threshold is None:

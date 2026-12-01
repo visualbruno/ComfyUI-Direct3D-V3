@@ -1,0 +1,482 @@
+{
+  "id": "4f0f6f5e-7f2e-4f39-9a51-d3d0c3a8e1b1",
+  "revision": 0,
+  "last_node_id": 8,
+  "last_link_id": 10,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadImage",
+      "pos": [
+        -336.80660262931974,
+        290.8983639681203
+      ],
+      "size": [
+        320,
+        360
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            1,
+            4
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [
+            9
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "example.png",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "example.png",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 2,
+      "type": "VecShapeModelLoader",
+      "pos": [
+        40,
+        120
+      ],
+      "size": [
+        320,
+        60
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "vecshape_model",
+          "type": "VECSHAPE_MODEL",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfyui-vecshape",
+        "ver": "c25106be7d94e15d83ae6cc05f7f2d3ee6e1a355",
+        "Node name for S&R": "VecShapeModelLoader"
+      },
+      "widgets_values": [
+        "wushuang98/VecShape"
+      ],
+      "widgets_values_named": {
+        "model": "wushuang98/VecShape"
+      }
+    },
+    {
+      "id": 3,
+      "type": "VecShapeImageToMesh",
+      "pos": [
+        420,
+        120
+      ],
+      "size": [
+        340,
+        300
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vecshape_model",
+          "type": "VECSHAPE_MODEL",
+          "link": 2
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 1
+        },
+        {
+          "name": "mask",
+          "shape": 7,
+          "type": "MASK",
+          "link": 10
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mesh",
+          "type": "MESH",
+          "links": [
+            3
+          ]
+        },
+        {
+          "name": "conditioning_image",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfyui-vecshape",
+        "ver": "c25106be7d94e15d83ae6cc05f7f2d3ee6e1a355",
+        "Node name for S&R": "VecShapeImageToMesh"
+      },
+      "widgets_values": [
+        2026,
+        "fixed",
+        50,
+        5,
+        4096,
+        "512",
+        0,
+        true
+      ],
+      "widgets_values_named": {
+        "seed": 2026,
+        "control_after_generate": "fixed",
+        "steps": 50,
+        "guidance_scale": 5,
+        "num_latents": 4096,
+        "resolution": "512",
+        "target_faces": 0,
+        "fix_normals": true
+      }
+    },
+    {
+      "id": 4,
+      "type": "Direct3DV3ModelLoader",
+      "pos": [
+        420,
+        480
+      ],
+      "size": [
+        340,
+        130
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "direct3d_model",
+          "type": "DIRECT3D_V3_MODEL",
+          "links": [
+            5
+          ]
+        }
+      ],
+      "properties": {
+        "aux_id": "visualbruno/ComfyUI-Direct3D-V3",
+        "ver": "e904e1c3a50de12709b18f588f0fa5edfd19ddfe",
+        "Node name for S&R": "Direct3DV3ModelLoader"
+      },
+      "widgets_values": [
+        "Direct3D-V3-INT8",
+        "auto",
+        "model",
+        "auto"
+      ],
+      "widgets_values_named": {
+        "model": "Direct3D-V3-INT8",
+        "precision": "auto",
+        "offload": "model",
+        "image_encoder": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "Direct3DV3RefineMesh",
+      "pos": [
+        820,
+        120
+      ],
+      "size": [
+        360,
+        330
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "direct3d_model",
+          "type": "DIRECT3D_V3_MODEL",
+          "link": 5
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 4
+        },
+        {
+          "name": "coarse_mesh",
+          "type": "MESH",
+          "link": 3
+        },
+        {
+          "name": "mask",
+          "shape": 7,
+          "type": "MASK",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mesh",
+          "type": "MESH",
+          "links": [
+            6
+          ]
+        },
+        {
+          "name": "conditioning_image",
+          "type": "IMAGE",
+          "links": [
+            7
+          ]
+        }
+      ],
+      "properties": {
+        "aux_id": "visualbruno/ComfyUI-Direct3D-V3",
+        "ver": "e904e1c3a50de12709b18f588f0fa5edfd19ddfe",
+        "Node name for S&R": "Direct3DV3RefineMesh"
+      },
+      "widgets_values": [
+        "1024",
+        "512",
+        2026,
+        "fixed",
+        15,
+        4,
+        2000000,
+        150000,
+        -1
+      ],
+      "widgets_values_named": {
+        "resolution": "1024",
+        "start_from": "512",
+        "seed": 2026,
+        "control_after_generate": "fixed",
+        "steps": 15,
+        "guidance_scale": 4,
+        "target_faces": 2000000,
+        "max_tokens": 150000,
+        "mc_threshold": -1
+      }
+    },
+    {
+      "id": 6,
+      "type": "SaveGLB",
+      "pos": [
+        1240,
+        120
+      ],
+      "size": [
+        520,
+        640
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "mesh",
+          "type": "MESH,FILE_3D_GLB,FILE_3D_GLTF,FILE_3D_OBJ,FILE_3D_FBX,FILE_3D_STL,FILE_3D_USDZ,FILE_3D_PLY,FILE_3D_SPLAT,FILE_3D_SPZ,FILE_3D_KSPLAT,FILE_3D_SPLAT_ANY,FILE_3D_POINT_CLOUD_ANY,FILE_3D",
+          "link": 6
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "SaveGLB"
+      },
+      "widgets_values": [
+        "3d/Direct3D-V3",
+        ""
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "3d/Direct3D-V3",
+        "image": ""
+      }
+    },
+    {
+      "id": 7,
+      "type": "PreviewImage",
+      "pos": [
+        820,
+        520
+      ],
+      "size": [
+        360,
+        380
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "PreviewImage"
+      }
+    },
+    {
+      "id": 8,
+      "type": "InvertMask",
+      "pos": [
+        103.23652520853658,
+        309.3154086085719
+      ],
+      "size": [
+        140,
+        26
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [
+            10
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "InvertMask"
+      }
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      3,
+      1,
+      "IMAGE"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      0,
+      "VECSHAPE_MODEL"
+    ],
+    [
+      3,
+      3,
+      0,
+      5,
+      2,
+      "MESH"
+    ],
+    [
+      4,
+      1,
+      0,
+      5,
+      1,
+      "IMAGE"
+    ],
+    [
+      5,
+      4,
+      0,
+      5,
+      0,
+      "DIRECT3D_V3_MODEL"
+    ],
+    [
+      6,
+      5,
+      0,
+      6,
+      0,
+      "MESH"
+    ],
+    [
+      7,
+      5,
+      1,
+      7,
+      0,
+      "IMAGE"
+    ],
+    [
+      9,
+      1,
+      1,
+      8,
+      0,
+      "MASK"
+    ],
+    [
+      10,
+      8,
+      0,
+      3,
+      2,
+      "MASK"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.7324712819066541,
+      "offset": [
+        830.6708376496729,
+        168.50724186062445
+      ]
+    },
+    "frontendVersion": "1.59.15",
+    "VHS_latentpreview": false,
+    "VHS_latentpreviewrate": 0,
+    "VHS_MetadataImage": true,
+    "VHS_KeepIntermediate": true
+  },
+  "version": 0.4
+}

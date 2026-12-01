@@ -25,7 +25,11 @@ def voxelize(vertices, faces, dim, patch_size):
     return torch.cat((torch.zeros_like(coords[:, :1]), coords), dim=1)
 
 
-def mesh_patches(vertices, faces, resolution, patch_size, max_tokens):
+def mesh_patches(vertices, faces, resolution, patch_size, max_tokens, *, return_scale=False):
+    """Occupied patch coordinates of the normalized mesh (scaled down further until max_tokens fit).
+
+    return_scale=True also returns that extra scale factor (1.0 when no shrinking was needed).
+    """
     low, high = vertices.amin(dim=0), vertices.amax(dim=0)
     extent = (high - low).max()
     if extent <= 0:
@@ -37,7 +41,7 @@ def mesh_patches(vertices, faces, resolution, patch_size, max_tokens):
         if not len(coords):
             raise ValueError(f"No occupied patches at resolution {resolution}.")
         if len(coords) <= max_tokens:
-            return coords
+            return (coords, scale) if return_scale else coords
         # Once the centered mesh fits inside the central voxel, further scaling cannot free patches.
         if scale < 1 / (resolution - 1):
             raise ValueError(f"At resolution {resolution} the mesh needs at least {len(coords)} tokens.")
