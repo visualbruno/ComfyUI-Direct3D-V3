@@ -31,12 +31,12 @@ Models live in `ComfyUI/models/direct3d_v3/<name>/`, laid out like the Hugging F
 
 | Name | Repository | Size |
 | --- | --- | --- |
-| `Direct3D-V3-INT8` (default) | `MostAadTech/Direct3D-V3-INT8` | 3 × 1.3 GB + 1.6 GB image encoder |
+| `Direct3D-V3-INT8` (default) | `MostAadTech/Direct3D-V3-INT8` | 3 × 1.3 GB + image encoder |
 | `Direct3D-V3` | `wushuang98/Direct3D-V3` | 3 × 5 GB (FP32) + image encoder |
 
 A folder may hold only some stages, for example just `shape_transformers_1536/` for 1536-only use. The loader uses whatever is present.
 
-The DINOv3 image encoder comes from the model's `image_encoder/` folder. If that folder is missing, a cached `facebook/dinov3-vith16plus-pretrain-lvd1689m` is used. If that isn't cached either, the folder is downloaded from the model's repository. BiRefNet (`ZhengPeng7/BiRefNet`) downloads to the Hugging Face cache the first time it's needed. Once everything is cached, loading doesn't contact the Hub.
+The DINOv3 image encoder comes from the model's `image_encoder/` folder. If that folder is missing (neither repository ships one), a cached `facebook/dinov3-vith16plus-pretrain-lvd1689m` is used. That repository is gated, so if it isn't cached, the encoder (3.4 GB) is downloaded from the ungated, byte-identical copy `visualbruno/dinov3-vith16plus-pretrain-lvd1689m` instead. BiRefNet (`ZhengPeng7/BiRefNet`) downloads to the Hugging Face cache the first time it's needed. Once everything is cached, loading doesn't contact the Hub.
 
 ## Nodes
 

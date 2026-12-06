@@ -33,6 +33,7 @@ HF_MODELS = {
 }
 DEFAULT_MODEL = "Direct3D-V3-INT8"
 DINOV3 = "facebook/dinov3-vith16plus-pretrain-lvd1689m"
+DINOV3_MIRROR = "visualbruno/dinov3-vith16plus-pretrain-lvd1689m"  # ungated, byte-identical copy of DINOV3
 BIREFNET = "ZhengPeng7/BiRefNet"
 PRECISIONS = {
     "auto": None,  # keep what the checkpoint stores: INT8 / FP8 stay quantized, FP32 / FP16 run in FP16
@@ -94,25 +95,20 @@ def _in_hf_cache(repo_id):
     return isinstance(try_to_load_from_cache(repo_id, "config.json"), str)
 
 
-def _image_encoder(path, name, choice):
+def _image_encoder(path, choice):
     """Pick the DINOv3 image encoder: None lets the pipeline use the folder listed in model_index.json."""
     if choice != "auto":
         return choice
     index = json.loads((path / "model_index.json").read_text(encoding="utf-8"))
     entry = index.get("image_encoder")
-    if not isinstance(entry, str) or not entry.startswith("./") or (path / entry).is_dir():
+    if isinstance(entry, str) and entry.startswith("./"):
+        if (path / entry).is_dir():
+            return None
+    elif entry != DINOV3:
         return None
-    # The model's own encoder folder is missing (e.g. a partial download). DINOv3 is a gated repository,
-    # so prefer a cached copy, then the copy in the model's Hugging Face repository.
-    if _in_hf_cache(DINOV3) or name not in HF_MODELS:
-        log.info("%s has no %s folder; using %s", path, entry, DINOV3)
-        return DINOV3
-    from huggingface_hub import snapshot_download
-
-    folder = entry[2:]
-    log.info("Downloading the missing %s folder of %s", folder, HF_MODELS[name])
-    snapshot_download(HF_MODELS[name], local_dir=path, allow_patterns=[f"{folder}/*"])
-    return None
+    # The model has no image_encoder folder (the INT8 repository ships none), or names Meta's DINOv3,
+    # which is a gated repository: use a cached copy of it, else the ungated mirror.
+    return DINOV3 if _in_hf_cache(DINOV3) else DINOV3_MIRROR
 
 
 def _is_int8(path, stage):
@@ -268,7 +264,7 @@ class Direct3DV3ModelLoader(IO.ComfyNode):
                 IO.Combo.Input(
                     "image_encoder", options=["auto", DINOV3], default="auto",
                     tooltip="auto: the model's image_encoder folder; if it is missing, a cached DINOv3, "
-                            "else the folder is downloaded from the model's repository.",
+                            f"else DINOv3 is downloaded from {DINOV3_MIRROR} (no Hugging Face login needed).",
                 ),
             ],
             outputs=[Direct3DModel.Output(display_name="direct3d_model")],
@@ -281,7 +277,7 @@ class Direct3DV3ModelLoader(IO.ComfyNode):
         fp8 = PRECISIONS[precision]
         if fp8 and _is_int8(path, stages[0]):
             raise ValueError(f"{model} is already INT8, which is more accurate than FP8. Use precision 'auto'.")
-        encoder = _image_encoder(path, model, image_encoder)
+        encoder = _image_encoder(path, image_encoder)
         cached = (encoder is None or _in_hf_cache(encoder)) and _in_hf_cache(BIREFNET)
         log.info("Loading Direct3D-V3 from %s (stages %s, offload %s)", path, stages, offload)
         pipeline = Direct3DV3Pipeline.from_pretrained(
