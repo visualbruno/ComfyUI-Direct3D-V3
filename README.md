@@ -2,7 +2,7 @@
 
 ComfyUI nodes for [Direct3D-V3](https://huggingface.co/wushuang98/Direct3D-V3). Direct3D-V3 turns a coarse mesh that is aligned with a reference image into a detailed one. It refines the shape in stages: 512³, then 1024³, then 1536³.
 
-The default model is the INT8 version, [MostAadTech/Direct3D-V3-INT8](https://huggingface.co/MostAadTech/Direct3D-V3-INT8). Each stage is 1.3 GB instead of 5 GB, and the output is very close to FP16. Meshes use ComfyUI's native `MESH` type. They come in directly from **VecShape Image to Mesh** or **Get 3D Components**, and go out to **Save 3D Model** (`SaveGLB`) and the core mesh nodes.
+The default model is an INT8 version of Direct3D-V3 1.1, [visualbruno/Direct3D-V3-1.1-int8](https://huggingface.co/visualbruno/Direct3D-V3-1.1-int8). Each stage is 1.7 GB instead of 6 GB, and its meshes are very close to the original's. Version 1.0 is still available in the loader. Meshes use ComfyUI's native `MESH` type. They come in directly from **VecShape Image to Mesh** or **Get 3D Components**, and go out to **Save 3D Model** (`SaveGLB`) and the core mesh nodes.
 
 ## Requirements
 
@@ -27,14 +27,26 @@ The default model is the INT8 version, [MostAadTech/Direct3D-V3-INT8](https://hu
 
 ## Models
 
-Models live in `ComfyUI/models/direct3d_v3/<name>/`, laid out like the Hugging Face repositories (`model_index.json`, `shape_transformers_512/`, `…_1024/`, `…_1536/`, optionally `image_encoder/`). **Load Direct3D-V3 Model** lists every such folder, plus two models it can download:
+Models live in `ComfyUI/models/direct3d_v3/<name>/`, laid out like the Hugging Face repositories (`model_index.json`, `shape_transformers_512/`, `…_1024/`, `…_1536/`, optionally `image_encoder/`). **Load Direct3D-V3 Model** lists every such folder, plus four models it can download:
 
-| Name | Repository | Size |
-| --- | --- | --- |
-| `Direct3D-V3-INT8` (default) | `MostAadTech/Direct3D-V3-INT8` | 3 × 1.3 GB + image encoder |
-| `Direct3D-V3` | `wushuang98/Direct3D-V3` | 3 × 5 GB (FP32) + image encoder |
+| Name | Version | Repository | Size |
+| --- | --- | --- | --- |
+| `Direct3D-V3-1.1-INT8` (default) | 1.1 | `visualbruno/Direct3D-V3-1.1-int8` | 3 × 1.7 GB + image encoder |
+| `Direct3D-V3-1.1` | 1.1 | `wushuang98/Direct3D-V3-1.1` | 3 × 6 GB (FP32) + image encoder |
+| `Direct3D-V3-INT8` | 1.0 | `MostAadTech/Direct3D-V3-INT8` | 3 × 1.3 GB + image encoder |
+| `Direct3D-V3` | 1.0 | `wushuang98/Direct3D-V3` | 3 × 5 GB (FP32) + image encoder |
+
+Version 1.1 has 22 transformer blocks instead of 17 and often produces finer surface detail, such as engravings on armor. Upstream recommends a surface normal map or a white clay render of the reference image for it. Version 1.0 can still be the better choice for some inputs.
 
 A folder may hold only some stages, for example just `shape_transformers_1536/` for 1536-only use. The loader uses whatever is present.
+
+Models run in the precision their `model_index.json` names in `inference_dtype` (BF16 for 1.1 models), else in FP16.
+
+To make an INT8 copy of a full-precision model, such as [Direct3D-V3 1.1](https://huggingface.co/wushuang98/Direct3D-V3-1.1), run this from the node's folder with ComfyUI's Python:
+
+```
+python -m direct3d.quantize_int8 wushuang98/Direct3D-V3-1.1 ../../models/direct3d_v3/Direct3D-V3-1.1-INT8
+```
 
 The DINOv3 image encoder comes from the model's `image_encoder/` folder. If that folder is missing (neither repository ships one), a cached `facebook/dinov3-vith16plus-pretrain-lvd1689m` is used. That repository is gated, so if it isn't cached, the encoder (3.4 GB) is downloaded from the ungated, byte-identical copy `visualbruno/dinov3-vith16plus-pretrain-lvd1689m` instead. BiRefNet (`ZhengPeng7/BiRefNet`) downloads to the Hugging Face cache the first time it's needed. Once everything is cached, loading doesn't contact the Hub.
 

@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-direct3d-v3"
 description = "ComfyUI nodes for Direct3D-V3: refine a coarse mesh into a detailed one from a reference image (INT8 weights supported)."
-version = "1.0.0"
+version = "1.0.1"
 license = { file = "LICENSE" }
 dependencies = [
     "transformers>=4.57",

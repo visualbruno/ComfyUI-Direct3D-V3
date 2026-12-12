@@ -27,17 +27,20 @@ MODEL_FOLDER = "direct3d_v3"
 folder_paths.add_model_folder_path(MODEL_FOLDER, os.path.join(folder_paths.models_dir, MODEL_FOLDER))
 
 # Models offered in the loader even before they are downloaded: folder name -> Hugging Face repository.
+# 1.1 (22 blocks, BF16) gives finer detail on many inputs; 1.0 (17 blocks, FP16) is kept for comparison.
 HF_MODELS = {
+    "Direct3D-V3-1.1-INT8": "visualbruno/Direct3D-V3-1.1-int8",
+    "Direct3D-V3-1.1": "wushuang98/Direct3D-V3-1.1",
     "Direct3D-V3-INT8": "MostAadTech/Direct3D-V3-INT8",
     "Direct3D-V3": "wushuang98/Direct3D-V3",
 }
-DEFAULT_MODEL = "Direct3D-V3-INT8"
+DEFAULT_MODEL = "Direct3D-V3-1.1-INT8"
 DINOV3 = "facebook/dinov3-vith16plus-pretrain-lvd1689m"
 DINOV3_MIRROR = "visualbruno/dinov3-vith16plus-pretrain-lvd1689m"  # ungated, byte-identical copy of DINOV3
 BIREFNET = "ZhengPeng7/BiRefNet"
 PRECISIONS = {
-    "auto": None,  # keep what the checkpoint stores: INT8 / FP8 stay quantized, FP32 / FP16 run in FP16
-    "fp16": False,  # expand quantized weights to FP16 (more VRAM, slightly faster)
+    "auto": None,  # keep what the checkpoint stores: INT8 / FP8 stay quantized, FP32 / FP16 run in FP16 (BF16 for 1.1)
+    "fp16": False,  # expand quantized weights to the compute dtype (more VRAM, slightly faster)
     "fp8": True,  # store full-precision checkpoints in FP8 (half the VRAM of FP16, less accurate than INT8)
 }
 OFFLOAD_MODES = ("model", "disk", "none")
@@ -246,13 +249,14 @@ class Direct3DV3ModelLoader(IO.ComfyNode):
             inputs=[
                 IO.Combo.Input(
                     "model", options=models, default=DEFAULT_MODEL,
-                    tooltip=f"Folder in models/{MODEL_FOLDER}/. Direct3D-V3-INT8 ({HF_MODELS['Direct3D-V3-INT8']}) "
-                            f"is 1.3 GB per stage; the original ({HF_MODELS['Direct3D-V3']}) is 5 GB per stage.",
+                    tooltip=f"Folder in models/{MODEL_FOLDER}/. Direct3D-V3-1.1 is the newer version (finer detail on "
+                            "many inputs); Direct3D-V3 is version 1.0. INT8 models are 1.7 GB (1.1) or 1.3 GB (1.0) "
+                            "per stage; the originals are 6 GB (1.1) or 5 GB (1.0) per stage.",
                 ),
                 IO.Combo.Input(
                     "precision", options=list(PRECISIONS), default="auto",
-                    tooltip="auto: keep the stored format (INT8 stays INT8; full-precision runs in FP16). "
-                            "fp16: expand quantized weights to FP16 (about 1 GB more VRAM). "
+                    tooltip="auto: keep the stored format (INT8 stays INT8; full-precision runs in FP16, or BF16 for 1.1 models). "
+                            "fp16: expand quantized weights to FP16 (BF16 for 1.1 models; about 1 GB more VRAM). "
                             "fp8: store full-precision weights in FP8 (less accurate than INT8; not for INT8 models).",
                 ),
                 IO.Combo.Input(

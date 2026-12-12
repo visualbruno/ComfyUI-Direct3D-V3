@@ -59,8 +59,6 @@ class Direct3DV3Pipeline:
         offload="none",
         fp8=None,
     ):
-        if torch_dtype not in (torch.float16, torch.bfloat16):
-            raise ValueError("torch_dtype must be torch.float16 or torch.bfloat16.")
         if offload not in OFFLOAD_MODES:
             raise ValueError(f"offload must be one of {OFFLOAD_MODES}.")
         stages = tuple(sorted(set(stages)))
@@ -71,7 +69,6 @@ class Direct3DV3Pipeline:
         self._stages = stages
         self.offload = offload
         self.fp8 = fp8
-        self.dtype = torch_dtype
         self.revision = revision
         self.local_files_only = local_files_only
         self.device = torch.device("cpu")
@@ -81,6 +78,12 @@ class Direct3DV3Pipeline:
             # Earlier releases load model_index.json directly.
             config = {}
         index = self._read_config(config.get("model_index", "model_index.json"))
+        if torch_dtype is None:
+            # 1.1 checkpoints ask for bfloat16; earlier ones were made for float16.
+            torch_dtype = getattr(torch, index.get("inference_dtype", "float16"))
+        if torch_dtype not in (torch.float16, torch.bfloat16):
+            raise ValueError("torch_dtype must be torch.float16 or torch.bfloat16.")
+        self.dtype = torch_dtype
         self._encoder_options = (
             self._image_encoder_options(index)
             if image_encoder is None
@@ -104,7 +107,7 @@ class Direct3DV3Pipeline:
         pretrained_model_name_or_path,
         *,
         image_encoder=None,
-        torch_dtype=torch.float16,
+        torch_dtype=None,
         revision=None,
         local_files_only=False,
         stages=RESOLUTIONS,
@@ -114,6 +117,7 @@ class Direct3DV3Pipeline:
         """Load from a Hugging Face model ID or a directory with per-stage safetensors.
 
         stages limits the pipeline to these resolutions; offload is one of OFFLOAD_MODES.
+        torch_dtype=None uses the model index's inference_dtype (float16 if it has none).
         fp8=None keeps each checkpoint's stored precision, True stores full-precision
         weights in FP8 after loading, False expands FP8 checkpoints to torch_dtype.
         """
@@ -136,7 +140,7 @@ class Direct3DV3Pipeline:
         resolution,
         config_repo=None,
         image_encoder=None,
-        torch_dtype=torch.float16,
+        torch_dtype=None,
         revision=None,
         local_files_only=False,
         offload="none",
