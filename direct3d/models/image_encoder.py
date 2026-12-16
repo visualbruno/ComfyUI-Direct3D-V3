@@ -32,7 +32,9 @@ class DINOv3FeatureExtractor(torch.nn.Module):
             )
         image = self.normalize(image).to(weight.dtype)
         tokens = backbone.embeddings(image)
-        positions = backbone.rope_embeddings(image)
+        # Transformers 5 renamed rope_embeddings to rotary_emb.
+        rope = backbone.rotary_emb if hasattr(backbone, "rotary_emb") else backbone.rope_embeddings
+        positions = rope(image)
 
         # Transformers exposes the blocks on the backbone or its nested encoder.
         blocks = getattr(backbone, "model", backbone).layer
